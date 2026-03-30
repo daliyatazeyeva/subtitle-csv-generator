@@ -1,41 +1,26 @@
 import streamlit as st
 import csv
 import io
-import re
+from itertools import zip_longest
 
-def split_into_sentences(text):
-    """Split text into sentences using punctuation marks."""
-    if not text:
-        return []
-    # Split on punctuation marks while preserving them
-    sentences = re.split(r'([.!?。！？])', text)
-    
-    complete_sentences = []
-    for i in range(0, len(sentences)-1, 2):
-        sentence = sentences[i].strip()
-        punctuation = sentences[i+1]
-        if sentence or punctuation:
-            complete_sentences.append(sentence + punctuation)
-    
-    # Catch any trailing text without punctuation
-    if len(sentences) % 2 != 0 and sentences[-1].strip():
-        complete_sentences.append(sentences[-1].strip())
-        
-    return [s.strip() for s in complete_sentences if s.strip()]
+def split_by_lines(text):
+    """Split text by new lines and remove empty lines."""
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
-def create_csv_with_timing(transcription_sentences, translation_sentences, cps):
-    """Create CSV file with timing based on transcription character count."""
+def create_csv_with_timing(trans_lines, transl_lines, cps):
+    """Create CSV file with timing based on Transcription."""
     csv_data = []
     csv_headers = ['speaker', 'transcription', 'translation', 'start_time', 'end_time']
     current_time = 0.0
     
-    # We use the length of the transcription to determine the timing
-    # but we iterate through both lists
-    for trans, transl in zip(transcription_sentences, translation_sentences):
-        # Calculate duration based on transcription character count and CPS
-        duration = len(trans) / cps
-        # Ensure a minimum duration of 1 second for very short snippets
-        duration = max(duration, 1.0)
+    # zip_longest ensures we don't lose data if one side is longer
+    # but the timing will be based on the Transcription side
+    for trans, transl in zip_longest(trans_lines, transl_lines, fillvalue=""):
+        # We use Transcription length for timing. 
+        # If transcription is missing, we use translation length.
+        timing_text = trans if trans else transl
+        duration = len(timing_text) / cps
+        duration = max(duration, 1.5) # Minimum 1.5s for readability
         
         end_time = current_time + duration
         
@@ -49,7 +34,6 @@ def create_csv_with_timing(transcription_sentences, translation_sentences, cps):
         
         current_time = end_time
     
-    # Create CSV content
     csv_output = io.StringIO()
     writer = csv.DictWriter(csv_output, fieldnames=csv_headers)
     writer.writeheader()
@@ -57,82 +41,60 @@ def create_csv_with_timing(transcription_sentences, translation_sentences, cps):
     
     return csv_output.getvalue()
 
-# Streamlit interface
-st.set_page_config(page_title="Subtitle CSV Generator", layout="wide")
-st.title('Subtitle CSV Generator')
-st.write('Enter your transcription and translation separately. The tool will align them sentence-by-sentence.')
+st.set_page_config(page_title="Sense-based Subtitle Aligner", layout="wide")
+st.title('Sense-based Subtitle Generator')
+st.info("💡 **Rule:** 1 Line on the left = 1 Line on the right. If 1 sentence becomes 2, keep them on the same line.")
 
-# CPS input
-cps = st.number_input(
-    "Characters per second (CPS)",
-    min_value=1.0,
-    max_value=50.0,
-    value=15.26,
-    step=0.1,
-    help="Timing is calculated based on the Transcription length. Default is 15.26"
-)
+cps = st.sidebar.number_input("Reading Speed (CPS)", min_value=1.0, value=15.0, step=0.1)
 
-# Two columns for input
 col1, col2 = st.columns(2)
 
 with col1:
-    transcription_input = st.text_area("1. Paste Transcription (Source Language)", height=300, placeholder="Hello. How are you?")
+    st.subheader("Transcription (Source)")
+    trans_input = st.text_area("One subtitle block per line", height=300, key="trans",
+                               placeholder="Once it happened, a man called the asylum.\nHe asked for Mr. Hobbit.")
 
 with col2:
-    translation_input = st.text_area("2. Paste Translation (Target Language)", height=300, placeholder="Hola. ¿Cómo estás?")
+    st.subheader("Translation (Target)")
+    transl_input = st.text_area("One subtitle block per line", height=300, key="transl",
+                                placeholder="Как-то раз один человек позвонил в больницу.\nОн спросил мистера Хоббита.")
 
-if st.button('Generate CSV'):
-    if transcription_input and translation_input:
-        trans_sentences = split_into_sentences(transcription_input)
-        transl_sentences = split_into_sentences(translation_input)
+if st.button('Align and Generate CSV'):
+    if trans_input and transl_input:
+        trans_lines = split_by_lines(trans_input)
+        transl_lines = split_by_lines(transl_input)
         
-        # Validation: Check if sentence counts match
-        if len(trans_sentences) != len(transl_sentences):
-            st.error(f"Mismatch in sentence count! \n\n"
-                     f"Transcription has **{len(trans_sentences)}** sentences, "
-                     f"but Translation has **{len(transl_sentences)}** sentences. "
-                     f"Please ensure every sentence in the source has a matching sentence in the translation.")
-            
-            # Show comparison to help user find the error
-            with st.expander("View sentence alignment debug"):
-                max_len = max(len(trans_sentences), len(transl_sentences))
-                for i in range(max_len):
-                    t1 = trans_sentences[i] if i < len(trans_sentences) else "--- MISSING ---"
-                    t2 = transl_sentences[i] if i < len(transl_sentences) else "--- MISSING ---"
-                    st.write(f"Line {i+1}: {t1} | {t2}")
-        else:
-            try:
-                # Generate CSV content
-                csv_content = create_csv_with_timing(trans_sentences, transl_sentences, cps)
-                
-                # Display preview
-                st.success(f"Successfully aligned {len(trans_sentences)} sentences!")
-                st.subheader("Generated CSV Preview")
-                st.text_area("CSV Content", csv_content, height=200)
-                
-                # Download button
-                st.download_button(
-                    label="Download CSV file",
-                    data=csv_content.encode('utf-8'),
-                    file_name="aligned_subtitles.csv",
-                    mime="text/csv"
-                )
-                
-                # Stats
-                total_chars = sum(len(s) for s in trans_sentences)
-                total_duration = total_chars / cps
-                st.info(f"Total estimated duration: {total_duration:.2f} seconds")
-                
-            except Exception as e:
-                st.error(f"An error occurred: {str(e)}")
+        # UI Warning if counts are different
+        if len(trans_lines) != len(transl_lines):
+            st.warning(f"⚠️ Mismatch: Transcription has {len(trans_lines)} lines, Translation has {len(transl_lines)} lines.")
+        
+        # Preview Table for the user to check "Sense" alignment
+        st.write("### 🔍 Alignment Preview")
+        max_len = max(len(trans_lines), len(transl_lines))
+        preview_data = []
+        for i in range(max_len):
+            t1 = trans_lines[i] if i < len(trans_lines) else "⚠️ MISSING"
+            t2 = transl_lines[i] if i < len(transl_lines) else "⚠️ MISSING"
+            preview_data.append({"Row": i+1, "Transcription": t1, "Translation": t2})
+        
+        st.table(preview_data)
+
+        # Generate CSV
+        csv_content = create_csv_with_timing(trans_lines, transl_lines, cps)
+        
+        st.download_button(
+            label="✅ Download CSV",
+            data=csv_content.encode('utf-8'),
+            file_name="aligned_subtitles.csv",
+            mime="text/csv"
+        )
     else:
-        st.warning("Please provide both transcription and translation text.")
+        st.error("Please enter text in both boxes.")
 
 st.markdown("""
 ---
-### How to use:
-1. **Transcription:** Enter the text in the original language.
-2. **Translation:** Enter the translated text.
-3. **Alignment:** Ensure both boxes have the **same number of sentences**. The tool uses punctuation (`.`, `!`, `?`, `。`, `！`, `？`) to split lines.
-4. **Timing:** The start and end times are calculated based on the length of the *Transcription* text.
+### Pro Tips for "Sense-wise" matching:
+*   **The "Mr." Fix:** Because we use Lines (Enter key) instead of punctuation, "Mr. Hobbit" will no longer break into two lines. 
+*   **Handling Asymmetry:** If your translation is much longer, just paste it all on the corresponding line. 
+*   **The Preview:** Always check the **Alignment Preview** table above. If "Line 5" on the left doesn't match the meaning of "Line 5" on the right, simply add or remove a line break in the text boxes and click generate again.
 """)
